@@ -153,3 +153,29 @@ export function notesFor(list: readonly Entry[], createdAt: number, scores: Read
   if (list.length > GROUP_OVER) return [{ cves: list.map((e) => e.cveID), template: groupNote(list, createdAt, scores) }]
   return list.map((e, i) => ({ cves: [e.cveID], template: noteFor(e, createdAt + i, scores.get(e.cveID)) }))
 }
+
+/** Entries already handled (posted or left out) that CISA now says ransomware campaigns use, and did not when the bot last looked. */
+export function ransomwareFlips(entries: readonly Entry[], handled: ReadonlySet<string>, knownRansomware: ReadonlySet<string>): Entry[] {
+  return entries.filter((e) => ransomware(e) && handled.has(e.cveID) && !knownRansomware.has(e.cveID))
+}
+
+/** The note for an entry that is now linked to ransomware: a short reply under the bot's earlier note about it, or, if it was left out
+ *  (score under the threshold), a full note of its own. */
+export function ransomwareNote(e: Entry, createdAt: number, earlier: { id: string; pubkey: string; relay: string } | null, score?: number | null): Template {
+  if (!earlier) {
+    const note = noteFor(e, createdAt, score)
+    return { ...note, tags: [...note.tags, ['t', 'ransomware']], content: note.content.replace(/^⚠️ Exploited in the wild: /, '⚠️ Now linked to ransomware campaigns: ').replace(/(#\w+)$/, '$1 #ransomware') }
+  }
+  const lines = [
+    `🔴 Update: ${e.cveID} is now linked to ransomware campaigns, according to CISA.`,
+    '',
+    `${e.vendorProject} ${e.product}: ${shortName(e)}`,
+    nvd(e.cveID),
+    '',
+    [...HASHTAGS, 'ransomware'].map((t) => '#' + t).join(' '),
+  ]
+  return {
+    kind: 1, created_at: createdAt, content: lines.join('\n'),
+    tags: [['e', earlier.id, earlier.relay, 'root', earlier.pubkey], ['p', earlier.pubkey], ...tags([e.cveID]), ['t', 'ransomware']],
+  }
+}

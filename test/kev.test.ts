@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { clip, decide, GROUP_OVER, MIN_SCORE, newEntries, noteFor, notesFor, parseCatalog, scoreFromNvd, shortName, vendorLink, WAIT_HOURS, type Entry } from '../src/kev.ts'
+import { clip, decide, GROUP_OVER, MIN_SCORE, newEntries, noteFor, notesFor, parseCatalog, ransomwareFlips, ransomwareNote, scoreFromNvd, shortName, vendorLink, WAIT_HOURS, type Entry } from '../src/kev.ts'
 
 const fixture = JSON.parse(readFileSync(new URL('./fixture.json', import.meta.url), 'utf8')) as { vulnerabilities: Entry[] }
 const entries = parseCatalog(fixture)
@@ -96,5 +96,30 @@ describe('decide', () => {
     expect(noteFor(exchange, 1, 9.3).content).toContain('CVSS 9.3 (critical)')
     expect(noteFor(exchange, 1, 8).content).toContain('CVSS 8.0 (high)')
     expect(noteFor(exchange, 1).content).toContain('CVSS not published yet')
+  })
+})
+
+describe('ransomware flips', () => {
+  const known = { ...exchange, knownRansomwareCampaignUse: 'Known' }
+  it('finds handled entries that became ransomware since the last look', () => {
+    expect(ransomwareFlips([known], new Set([known.cveID]), new Set())).toEqual([known])
+    expect(ransomwareFlips([known], new Set([known.cveID]), new Set([known.cveID]))).toEqual([])
+    expect(ransomwareFlips([known], new Set(), new Set())).toEqual([]) // not handled yet: the normal path posts it
+    expect(ransomwareFlips([exchange], new Set([exchange.cveID]), new Set())).toEqual([])
+  })
+  it('replies under the earlier note', () => {
+    const n = ransomwareNote(known, 5, { id: 'a'.repeat(64), pubkey: 'b'.repeat(64), relay: 'wss://r' })
+    expect(n.content).toMatch(/^🔴 Update: CVE-2026-145693 is now linked to ransomware campaigns/)
+    expect(n.tags).toContainEqual(['e', 'a'.repeat(64), 'wss://r', 'root', 'b'.repeat(64)])
+    expect(n.tags).toContainEqual(['p', 'b'.repeat(64)])
+    expect(n.tags).toContainEqual(['t', 'ransomware'])
+  })
+  it('posts a full note when the entry had been left out', () => {
+    const n = ransomwareNote(known, 5, null, 6.1)
+    expect(n.content).toMatch(/^⚠️ Now linked to ransomware campaigns: CVE-2026-145693/)
+    expect(n.content).toContain('CVSS 6.1 (medium)')
+    expect(n.content).toContain('Used in ransomware campaigns.')
+    expect(n.tags.some((t) => t[0] === 'e')).toBe(false)
+    expect(n.content.endsWith('#kev #ransomware')).toBe(true)
   })
 })

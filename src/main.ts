@@ -7,17 +7,19 @@
 //   npm start -- --status     what is remembered and what is still waiting for relays
 //
 // Environment: KEV_KEY_FILE (default ~/.config/kev-watch/key, hex, mode 600), KEV_STATE (default ~/.local/state/kev-watch/state.json),
-// KEV_RELAYS (comma-separated, default in profile.ts).
+// KEV_RELAYS (comma-separated, default in profile.ts), KEV_PING_FILE (default ~/.config/kev-watch/ping-url: a healthchecks.io URL pinged after
+// every run, `/fail` when it fails; no file, no ping).
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { finalizeEvent, getPublicKey, nip19, type Event } from 'nostr-tools'
 import { SimplePool } from 'nostr-tools/pool'
-import { decide, FEED_URL, newEntries, notesFor, NVD_URL, parseCatalog, scoreFromNvd, type Entry, type Template } from './kev.ts'
+import { decide, FEED_URL, newEntries, notesFor, NVD_URL, parseCatalog, ransomware, ransomwareFlips, ransomwareNote, scoreFromNvd, type Entry, type Template } from './kev.ts'
 import { loadKey } from './key.ts'
 import { DEFAULT_RELAYS, PROFILE } from './profile.ts'
 
 const STATE_FILE = process.env.KEV_STATE ?? join(homedir(), '.local/state/kev-watch/state.json')
+const PING_FILE = process.env.KEV_PING_FILE ?? join(homedir(), '.config/kev-watch/ping-url')
 const RELAYS = (process.env.KEV_RELAYS?.split(',').map((r) => r.trim()).filter(Boolean)) ?? DEFAULT_RELAYS
 /** A note is done when this many relays took it, or after GIVE_UP_HOURS of trying. */
 const ENOUGH_RELAYS = 2
@@ -28,7 +30,13 @@ const TOO_MANY = 25
 interface Pending { event: Event; cves: string[]; ok: string[]; firstTry: number }
 /** An entry seen without a CVSS score yet: NVD is asked again on every run, for up to WAIT_HOURS. */
 interface Waiting { cve: string; since: number }
-interface State { seen: string[]; pending: Pending[]; waiting?: Waiting[]; catalogVersion?: string; lastRun?: string }
+interface State {
+  seen: string[]; pending: Pending[]; waiting?: Waiting[]; catalogVersion?: string; lastRun?: string
+  /** CVE -> the id of the note that first posted it (a later update replies to it). */
+  posted?: Record<string, string>
+  /** The handled CVEs CISA already listed as used in ransomware: a new one in the catalog is an update worth a note. */
+  ransomware?: string[]
+}
 
 const now = () => Math.floor(Date.now() / 1000)
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a)
@@ -127,15 +135,37 @@ async function run(): Promise<void> {
   const { post, skip, wait, found } = look.length ? await sort(look, waiting) : { post: [], skip: [], wait: [], found: new Map<string, number | null>() }
   state.waiting = wait
   state.seen.push(...skip.map((e) => e.cveID))
+  const posted = state.posted ??= {}
   if (post.length) {
     const key = loadKey()
     for (const { cves, template } of notesFor(post, now(), found)) {
       const event = finalizeEvent(template, key)
       state.pending.push({ event, cves, ok: [], firstTry: now() })
       state.seen.push(...cves)
+      for (const c of cves) posted[c] = event.id
       log(`new: ${cves.join(', ')}`)
     }
   }
+  // entries handled before this run that CISA now links to ransomware (the first time this runs, it only learns which ones already were)
+  let flips: Entry[] = []
+  if (state.ransomware) {
+    flips = ransomwareFlips(entries, known, new Set(state.ransomware))
+    if (flips.length > TOO_MANY) throw new Error(`${flips.length} ransomware updates at once: not posting (check ${STATE_FILE})`)
+    if (flips.length) {
+      const key = loadKey(), me = getPublicKey(key)
+      const left = flips.filter((e) => !posted[e.cveID]), leftScores = left.length ? await scores(left.map((e) => e.cveID)) : new Map<string, number | null | undefined>()
+      for (const [i, e] of flips.entries()) {
+        const earlier = posted[e.cveID] ? { id: posted[e.cveID]!, pubkey: me, relay: RELAYS[0]! } : null
+        const event = finalizeEvent(ransomwareNote(e, now() + i, earlier, leftScores.get(e.cveID)), key)
+        state.pending.push({ event, cves: [e.cveID], ok: [], firstTry: now() })
+        posted[e.cveID] ??= event.id
+        log(`ransomware update: ${e.cveID} (${earlier ? 'reply' : 'new note'})`)
+      }
+    }
+  }
+  const handled = new Set(state.seen)
+  state.ransomware = [...new Set([...(state.ransomware ?? []), ...entries.filter((e) => ransomware(e) && handled.has(e.cveID)).map((e) => e.cveID)])]
+  log(`catalog ${version}: ${fresh.length} new (${post.length} posted, ${skip.length} left out, ${wait.length} waiting for a score) · ${flips.length} ransomware update(s)`)
   state.catalogVersion = version; state.lastRun = new Date().toISOString()
   saveState(state) // remembered before sending: a crash halfway retries the same signed notes, it never posts them twice
   await flush(state)
@@ -183,6 +213,19 @@ function status(): void {
   for (const w of state.waiting ?? []) console.log(`waiting for a CVSS score: ${w.cve} since ${new Date(w.since * 1000).toISOString()}`)
 }
 
+/** Tells healthchecks.io the run went well (or failed, with why), if a ping URL is set up. It never makes a run fail. */
+async function ping(failure?: string): Promise<void> {
+  let url: string
+  try { url = readFileSync(PING_FILE, 'utf8').trim() } catch { return }
+  if (!/^https:\/\/\S+$/.test(url)) return
+  try { await fetch(failure === undefined ? url : `${url}/fail`, { method: 'POST', body: failure ?? '', signal: AbortSignal.timeout(10_000) }) } catch { /* the next run pings again */ }
+}
+
 const arg = process.argv[2]
 const job = arg === '--init' ? init() : arg === '--dry-run' ? dryRun() : arg === '--profile' ? profile() : arg === '--status' ? Promise.resolve(status()) : arg ? Promise.reject(new Error(`unknown option ${arg}`)) : run()
-job.then(() => process.exit(0), (e: unknown) => { log('error:', e instanceof Error ? e.message : String(e)); process.exit(1) })
+job.then(async () => { if (!arg) await ping(); process.exit(0) }, async (e: unknown) => {
+  const why = e instanceof Error ? e.message : String(e)
+  log('error:', why)
+  if (!arg) await ping(why)
+  process.exit(1)
+})

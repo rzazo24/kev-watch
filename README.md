@@ -14,6 +14,10 @@ asked again on every run; after 48 hours it is posted anyway, saying the score i
 Account: `npub136es49h0ajc9xg9vtzqt4hkesgl73f34kwyucjms84zpgxgtleqq4y7mgc` (profile marked `bot: true`, NIP-24).
 Not affiliated with CISA.
 
+CISA sometimes links an entry to ransomware weeks after adding it. The bot notices: if it had posted
+the entry, it replies under that note with the update; if it had left it out (score under 8), it posts it
+now, as ransomware entries are always posted.
+
 ## How it runs
 
 A systemd user timer starts `node src/main.ts` every 30 minutes (Node 24 runs the TypeScript directly, no build). Each run:
@@ -35,6 +39,7 @@ file or a changed feed, not a normal day.
 | State: CVEs posted, notes waiting | `~/.local/state/kev-watch/state.json` (`KEV_STATE`) |
 | Relays | `src/profile.ts` (`KEV_RELAYS` to override) |
 | Log | `journalctl --user -u kev-watch` |
+| Heartbeat (optional) | `~/.config/kev-watch/ping-url` (`KEV_PING_FILE`): a [healthchecks.io](https://healthchecks.io) URL pinged after every run, `/fail` with the error when a run fails |
 | Avatar | `assets/avatar.svg` → `assets/avatar.png`, on Blossom (`scripts/blossom-upload.ts`) |
 
 ## Commands
