@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { finalizeEvent, getPublicKey, nip19, type Event } from 'nostr-tools'
 import { SimplePool } from 'nostr-tools/pool'
-import { FEED_URL, newEntries, notesFor, parseCatalog, type Template } from './kev.ts'
+import { decide, FEED_URL, newEntries, notesFor, NVD_URL, parseCatalog, scoreFromNvd, type Entry, type Template } from './kev.ts'
 import { DEFAULT_RELAYS, PROFILE } from './profile.ts'
 
 const KEY_FILE = process.env.KEV_KEY_FILE ?? join(homedir(), '.config/kev-watch/key')
@@ -26,7 +26,9 @@ const GIVE_UP_HOURS = 48
 const TOO_MANY = 25
 
 interface Pending { event: Event; cves: string[]; ok: string[]; firstTry: number }
-interface State { seen: string[]; pending: Pending[]; catalogVersion?: string; lastRun?: string }
+/** An entry seen without a CVSS score yet: NVD is asked again on every run, for up to WAIT_HOURS. */
+interface Waiting { cve: string; since: number }
+interface State { seen: string[]; pending: Pending[]; waiting?: Waiting[]; catalogVersion?: string; lastRun?: string }
 
 const now = () => Math.floor(Date.now() / 1000)
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a)
@@ -60,6 +62,35 @@ async function fetchCatalog(): Promise<{ entries: ReturnType<typeof parseCatalog
   return { entries: parseCatalog(json), version: json.catalogVersion }
 }
 
+/** The CVSS score of each CVE from NVD, a few seconds apart (NVD allows 5 requests in 30 s without an API key). Undefined: no answer. */
+async function scores(cves: readonly string[]): Promise<Map<string, number | null | undefined>> {
+  const out = new Map<string, number | null | undefined>()
+  for (const [i, cve] of cves.entries()) {
+    if (i) await new Promise((r) => setTimeout(r, 6500))
+    try {
+      const res = await fetch(`${NVD_URL}?cveId=${encodeURIComponent(cve)}`, { signal: AbortSignal.timeout(30_000), headers: { 'user-agent': 'kev-watch (Nostr bot)' } })
+      if (!res.ok) throw new Error(`NVD answered ${res.status}`)
+      const score = scoreFromNvd(await res.json())
+      out.set(cve, score ?? undefined) // no score yet: same as no answer, it is asked again
+    } catch (e) { log(`  ${cve}: ${e instanceof Error ? e.message : String(e)}`); out.set(cve, undefined) }
+  }
+  return out
+}
+
+/** Splits the entries to look at into what to post (with its score), what to leave out and what to keep waiting for a score. */
+async function sort(list: readonly Entry[], waiting: readonly Waiting[]): Promise<{ post: Entry[]; skip: Entry[]; wait: Waiting[]; found: Map<string, number | null> }> {
+  const found = await scores(list.map((e) => e.cveID))
+  const post: Entry[] = [], skip: Entry[] = [], wait: Waiting[] = [], known = new Map<string, number | null>()
+  for (const e of list) {
+    const since = waiting.find((w) => w.cve === e.cveID)?.since ?? now(), score = found.get(e.cveID)
+    const verdict = decide(e, score, since, now())
+    known.set(e.cveID, score ?? null)
+    if (verdict === 'post') post.push(e); else if (verdict === 'skip') skip.push(e); else wait.push({ cve: e.cveID, since })
+    log(`${e.cveID}: ${typeof score === 'number' ? score.toFixed(1) : 'no score'} → ${verdict}`)
+  }
+  return { post, skip, wait, found: known }
+}
+
 /** Sends an event to the relays that have not taken it yet; returns the ones that did now. */
 async function send(pool: SimplePool, event: Event, relays: string[]): Promise<string[]> {
   const results = await Promise.allSettled(pool.publish(relays, event).map((p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 15_000))])))
@@ -90,12 +121,18 @@ async function run(): Promise<void> {
   const state = loadState()
   if (!state) throw new Error(`no state at ${STATE_FILE}: run once with --init first (it remembers the current catalog, so the bot does not post all of it)`)
   const { entries, version } = await fetchCatalog()
+  const waiting = state.waiting ?? []
   const known = new Set([...state.seen, ...state.pending.flatMap((p) => p.cves)])
-  const fresh = newEntries(entries, known)
+  const fresh = newEntries(entries, new Set([...known, ...waiting.map((w) => w.cve)]))
   if (fresh.length > TOO_MANY) throw new Error(`${fresh.length} new entries at once: not posting (check ${STATE_FILE})`)
-  if (fresh.length) {
+  // the new ones and the ones still waiting for a score (if CISA still lists them)
+  const look = newEntries(entries, known).filter((e) => fresh.includes(e) || waiting.some((w) => w.cve === e.cveID))
+  const { post, skip, wait, found } = look.length ? await sort(look, waiting) : { post: [], skip: [], wait: [], found: new Map<string, number | null>() }
+  state.waiting = wait
+  state.seen.push(...skip.map((e) => e.cveID))
+  if (post.length) {
     const key = loadKey()
-    for (const { cves, template } of notesFor(fresh, now())) {
+    for (const { cves, template } of notesFor(post, now(), found)) {
       const event = finalizeEvent(template, key)
       state.pending.push({ event, cves, ok: [], firstTry: now() })
       state.seen.push(...cves)
@@ -122,7 +159,9 @@ async function dryRun(): Promise<void> {
   // without a state, show what the newest day of the catalog would look like
   const fresh = state ? newEntries(entries, known) : newEntries(entries, new Set()).filter((e, _, all) => e.dateAdded === all.at(-1)!.dateAdded)
   if (!fresh.length) { console.log('nothing new'); return }
-  for (const { template } of notesFor(fresh, now())) console.log('-----\n' + template.content + '\n')
+  const { post, found } = await sort(fresh.slice(0, TOO_MANY), state?.waiting ?? [])
+  if (!post.length) { console.log('nothing to post'); return }
+  for (const { template } of notesFor(post, now(), found)) console.log('-----\n' + template.content + '\n')
 }
 
 async function profile(): Promise<void> {
@@ -143,7 +182,8 @@ function status(): void {
   let npub = '(no key)'
   try { npub = nip19.npubEncode(getPublicKey(loadKey())) } catch { /* shown as no key */ }
   console.log(`account: ${npub}\nrelays: ${RELAYS.join(' ')}\ncatalog: ${state.catalogVersion ?? '?'} · last run: ${state.lastRun ?? 'never'} · remembered: ${state.seen.length}`)
-  for (const p of state.pending) console.log(`waiting: ${p.cves.join(', ')} · ${p.ok.length} relays so far`)
+  for (const p of state.pending) console.log(`sending: ${p.cves.join(', ')} · ${p.ok.length} relays so far`)
+  for (const w of state.waiting ?? []) console.log(`waiting for a CVSS score: ${w.cve} since ${new Date(w.since * 1000).toISOString()}`)
 }
 
 const arg = process.argv[2]

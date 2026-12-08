@@ -5,6 +5,11 @@ export const CATALOG_URL = 'https://www.cisa.gov/known-exploited-vulnerabilities
 /** More new entries than this in one run go out as a single list note instead of one note each. */
 export const GROUP_OVER = 3
 const MAX_DESCRIPTION = 420
+/** Posted when the CVSS base score reaches this, or, whatever the score, when CISA says ransomware campaigns use it. */
+export const MIN_SCORE = 8
+export const NVD_URL = 'https://services.nvd.nist.gov/rest/json/cves/2.0'
+/** How long to keep asking NVD for a score that is not there yet; after that the entry is posted without one. */
+export const WAIT_HOURS = 48
 const HASHTAGS = ['security', 'cve', 'kev']
 
 export interface Entry {
@@ -77,20 +82,47 @@ export function clip(text: string, max = MAX_DESCRIPTION): string {
   return dot > max / 2 ? cut.slice(0, dot + 1) : cut.slice(0, cut.lastIndexOf(' ')) + '…'
 }
 
+/** The CVSS base score of an NVD answer: NVD's own CVSS 3.1 first, then the reporter's (CNA) 3.1, then any 4.0, then any 3.0. Null if none. */
+export function scoreFromNvd(json: unknown): number | null {
+  const cve = (json as { vulnerabilities?: { cve?: { metrics?: Record<string, unknown> } }[] } | null)?.vulnerabilities?.[0]?.cve
+  const metrics = cve?.metrics ?? {}
+  const list = (k: string) => (Array.isArray(metrics[k]) ? (metrics[k] as { type?: string; cvssData?: { baseScore?: unknown } }[]) : [])
+  const valid = (x: { cvssData?: { baseScore?: unknown } }) => typeof x.cvssData?.baseScore === 'number' && x.cvssData.baseScore >= 0 && x.cvssData.baseScore <= 10
+  const order = [
+    ...list('cvssMetricV31').filter((x) => x.type === 'Primary'), ...list('cvssMetricV31').filter((x) => x.type !== 'Primary'),
+    ...list('cvssMetricV40'), ...list('cvssMetricV30'),
+  ]
+  const best = order.find(valid)
+  return best ? (best.cvssData!.baseScore as number) : null
+}
+
+export const severity = (score: number) => (score >= 9 ? 'critical' : score >= 7 ? 'high' : score >= 4 ? 'medium' : 'low')
+export const ransomware = (e: Entry) => e.knownRansomwareCampaignUse.toLowerCase() === 'known'
+
+/** What to do with an entry: post it, leave it out (below the threshold), or wait for NVD to publish its score.
+ *  `score` undefined: NVD has none yet (or did not answer). `waitingSince`: when it was first seen without a score (unix seconds). */
+export function decide(e: Entry, score: number | null | undefined, waitingSince: number, now: number): 'post' | 'skip' | 'wait' {
+  if (ransomware(e)) return 'post'
+  if (typeof score === 'number') return score >= MIN_SCORE ? 'post' : 'skip'
+  return now - waitingSince >= WAIT_HOURS * 3600 ? 'post' : 'wait'
+}
+
+const scoreText = (score: number | null | undefined) => (typeof score === 'number' ? `CVSS ${score.toFixed(1)} (${severity(score)})` : 'CVSS not published yet')
+
 const nvd = (cve: string) => `https://nvd.nist.gov/vuln/detail/${cve}`
 const tags = (cves: readonly string[]) => [...HASHTAGS.map((t) => ['t', t]), ...cves.map((c) => ['t', c.toLowerCase()])]
 
 /** One note for one entry. */
-export function noteFor(e: Entry, createdAt: number): Template {
+export function noteFor(e: Entry, createdAt: number, score?: number | null): Template {
   const vendor = vendorLink(e.notes)
-  const ransomware = e.knownRansomwareCampaignUse.toLowerCase() === 'known'
   const lines = [
     `⚠️ Exploited in the wild: ${e.cveID}`,
     `${e.vendorProject} ${e.product}: ${shortName(e)}`,
+    scoreText(score),
     '',
     clip(e.shortDescription),
     '',
-    ...(ransomware ? ['Used in ransomware campaigns.'] : []),
+    ...(ransomware(e) ? ['Used in ransomware campaigns.'] : []),
     `Added to CISA KEV: ${e.dateAdded}${e.dueDate ? ` · US federal deadline: ${e.dueDate}` : ''}`,
     '',
     ...(vendor ? [vendor] : []),
@@ -102,11 +134,11 @@ export function noteFor(e: Entry, createdAt: number): Template {
 }
 
 /** One note for many entries added at once (a list, each with its NVD link). */
-export function groupNote(list: readonly Entry[], createdAt: number): Template {
+export function groupNote(list: readonly Entry[], createdAt: number, scores: ReadonlyMap<string, number | null> = new Map()): Template {
   const lines = [
     `⚠️ CISA added ${list.length} actively exploited vulnerabilities to KEV:`,
     '',
-    ...list.flatMap((e) => [`• ${e.cveID}: ${e.vendorProject} ${e.product}, ${shortName(e)}${e.knownRansomwareCampaignUse.toLowerCase() === 'known' ? ' (ransomware)' : ''}`, `  ${nvd(e.cveID)}`]),
+    ...list.flatMap((e) => { const sc = scores.get(e.cveID); return [`• ${e.cveID}${typeof sc === 'number' ? ` (${sc.toFixed(1)})` : ''}: ${e.vendorProject} ${e.product}, ${shortName(e)}${ransomware(e) ? ' (ransomware)' : ''}`, `  ${nvd(e.cveID)}`] }),
     '',
     CATALOG_URL,
     '',
@@ -116,8 +148,8 @@ export function groupNote(list: readonly Entry[], createdAt: number): Template {
 }
 
 /** The notes for a run: one each, or a single list when CISA added many at once. Each comes with the CVEs it covers. */
-export function notesFor(list: readonly Entry[], createdAt: number): { cves: string[]; template: Template }[] {
+export function notesFor(list: readonly Entry[], createdAt: number, scores: ReadonlyMap<string, number | null> = new Map()): { cves: string[]; template: Template }[] {
   if (!list.length) return []
-  if (list.length > GROUP_OVER) return [{ cves: list.map((e) => e.cveID), template: groupNote(list, createdAt) }]
-  return list.map((e, i) => ({ cves: [e.cveID], template: noteFor(e, createdAt + i) }))
+  if (list.length > GROUP_OVER) return [{ cves: list.map((e) => e.cveID), template: groupNote(list, createdAt, scores) }]
+  return list.map((e, i) => ({ cves: [e.cveID], template: noteFor(e, createdAt + i, scores.get(e.cveID)) }))
 }

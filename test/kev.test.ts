@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { clip, GROUP_OVER, newEntries, noteFor, notesFor, parseCatalog, shortName, vendorLink, type Entry } from '../src/kev.ts'
+import { clip, decide, GROUP_OVER, MIN_SCORE, newEntries, noteFor, notesFor, parseCatalog, scoreFromNvd, shortName, vendorLink, WAIT_HOURS, type Entry } from '../src/kev.ts'
 
 const fixture = JSON.parse(readFileSync(new URL('./fixture.json', import.meta.url), 'utf8')) as { vulnerabilities: Entry[] }
 const entries = parseCatalog(fixture)
@@ -58,5 +58,43 @@ describe('notes', () => {
     expect(rest).toEqual([])
     expect(one!.cves).toHaveLength(GROUP_OVER + 1)
     expect(one!.template.content).toContain(`CISA added ${GROUP_OVER + 1} actively exploited`)
+  })
+})
+
+const nvdAnswer = (metrics: Record<string, unknown>) => ({ vulnerabilities: [{ cve: { metrics } }] })
+const m = (type: string, baseScore: unknown) => ({ type, cvssData: { baseScore } })
+
+describe('scoreFromNvd', () => {
+  it("prefers NVD's own 3.1, then the reporter's 3.1, then 4.0, then 3.0", () => {
+    expect(scoreFromNvd(nvdAnswer({ cvssMetricV40: [m('Secondary', 9.3)], cvssMetricV31: [m('Secondary', 9.1), m('Primary', 9.9)] }))).toBe(9.9)
+    expect(scoreFromNvd(nvdAnswer({ cvssMetricV40: [m('Secondary', 9.3)], cvssMetricV31: [m('Secondary', 9.1)] }))).toBe(9.1)
+    expect(scoreFromNvd(nvdAnswer({ cvssMetricV40: [m('Secondary', 7.3)], cvssMetricV30: [m('Primary', 5)] }))).toBe(7.3)
+    expect(scoreFromNvd(nvdAnswer({ cvssMetricV30: [m('Primary', 5)] }))).toBe(5)
+  })
+  it('is null with no score, or nonsense', () => {
+    expect(scoreFromNvd(nvdAnswer({ ssvcV203: [{}] }))).toBeNull()
+    expect(scoreFromNvd(nvdAnswer({ cvssMetricV31: [m('Primary', 42), m('Primary', '9')] }))).toBeNull()
+    expect(scoreFromNvd({ vulnerabilities: [] })).toBeNull()
+    expect(scoreFromNvd(null)).toBeNull()
+  })
+})
+
+describe('decide', () => {
+  const t = 1_000_000
+  it(`posts from ${MIN_SCORE} up, leaves out the rest`, () => {
+    expect(decide(exchange, MIN_SCORE, t, t)).toBe('post')
+    expect(decide(exchange, MIN_SCORE - 0.1, t, t)).toBe('skip')
+  })
+  it('always posts what ransomware uses', () => {
+    expect(decide({ ...exchange, knownRansomwareCampaignUse: 'Known' }, 2, t, t)).toBe('post')
+  })
+  it(`waits for a score, up to ${WAIT_HOURS} h, then posts without one`, () => {
+    expect(decide(exchange, undefined, t, t + 3600)).toBe('wait')
+    expect(decide(exchange, null, t, t + WAIT_HOURS * 3600)).toBe('post')
+  })
+  it('says the score in the note', () => {
+    expect(noteFor(exchange, 1, 9.3).content).toContain('CVSS 9.3 (critical)')
+    expect(noteFor(exchange, 1, 8).content).toContain('CVSS 8.0 (high)')
+    expect(noteFor(exchange, 1).content).toContain('CVSS not published yet')
   })
 })
