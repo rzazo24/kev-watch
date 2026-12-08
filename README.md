@@ -52,3 +52,7 @@ npm start                   # one run, what the timer does
 # install the timer
 cp systemd/kev-watch.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now kev-watch.timer
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).

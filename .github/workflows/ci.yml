@@ -1,0 +1,19 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # runs the TypeScript directly (type stripping), like the bot on the server
+          cache: npm
+      - run: npm ci
+      - name: Type-check
+        run: npm run check
+      - name: Test
+        run: npm test
