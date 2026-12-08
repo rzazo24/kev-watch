@@ -8,15 +8,15 @@
 //
 // Environment: KEV_KEY_FILE (default ~/.config/kev-watch/key, hex, mode 600), KEV_STATE (default ~/.local/state/kev-watch/state.json),
 // KEV_RELAYS (comma-separated, default in profile.ts).
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { finalizeEvent, getPublicKey, nip19, type Event } from 'nostr-tools'
 import { SimplePool } from 'nostr-tools/pool'
 import { decide, FEED_URL, newEntries, notesFor, NVD_URL, parseCatalog, scoreFromNvd, type Entry, type Template } from './kev.ts'
+import { loadKey } from './key.ts'
 import { DEFAULT_RELAYS, PROFILE } from './profile.ts'
 
-const KEY_FILE = process.env.KEV_KEY_FILE ?? join(homedir(), '.config/kev-watch/key')
 const STATE_FILE = process.env.KEV_STATE ?? join(homedir(), '.local/state/kev-watch/state.json')
 const RELAYS = (process.env.KEV_RELAYS?.split(',').map((r) => r.trim()).filter(Boolean)) ?? DEFAULT_RELAYS
 /** A note is done when this many relays took it, or after GIVE_UP_HOURS of trying. */
@@ -46,14 +46,6 @@ function saveState(s: State): void {
   renameSync(tmp, STATE_FILE)
 }
 
-/** The bot's secret key. It is read here and never printed or logged. */
-function loadKey(): Uint8Array {
-  const st = statSync(KEY_FILE)
-  if (st.mode & 0o077) throw new Error(`${KEY_FILE} must be readable by its owner only (chmod 600)`)
-  const hex = readFileSync(KEY_FILE, 'utf8').trim()
-  if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error(`${KEY_FILE} does not hold a 64-character hex key`)
-  return Uint8Array.from(hex.match(/../g)!.map((b) => parseInt(b, 16)))
-}
 
 async function fetchCatalog(): Promise<{ entries: ReturnType<typeof parseCatalog>; version: string | undefined }> {
   const res = await fetch(FEED_URL, { signal: AbortSignal.timeout(60_000), headers: { 'user-agent': 'kev-watch (Nostr bot)' } })
@@ -91,12 +83,17 @@ async function sort(list: readonly Entry[], waiting: readonly Waiting[]): Promis
   return { post, skip, wait, found: known }
 }
 
-/** Sends an event to the relays that have not taken it yet; returns the ones that did now. */
-async function send(pool: SimplePool, event: Event, relays: string[]): Promise<string[]> {
+/** Sends an event to the relays that have not taken it yet; returns the ones that did now. A relay whose connection failed is tried once more
+ *  at once (relay.damus.io often drops the first connection of a run and takes the second). */
+async function send(pool: SimplePool, event: Event, relays: string[], again = true): Promise<string[]> {
   const results = await Promise.allSettled(pool.publish(relays, event).map((p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 15_000))])))
-  const ok: string[] = []
-  results.forEach((r, i) => { if (r.status === 'fulfilled') ok.push(relays[i]!); else log(`  ${relays[i]}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`) })
-  return ok
+  const ok: string[] = [], retry: string[] = []
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled') { ok.push(relays[i]!); return }
+    const why = r.reason instanceof Error ? r.reason.message : String(r.reason)
+    if (again && /connection failure/.test(why)) retry.push(relays[i]!); else log(`  ${relays[i]}: ${why}`)
+  })
+  return retry.length ? [...ok, ...await send(pool, event, retry, false)] : ok
 }
 
 async function flush(state: State): Promise<void> {

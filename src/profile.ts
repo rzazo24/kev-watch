@@ -20,5 +20,7 @@ export const PROFILE = {
     'Not affiliated with CISA.',
     `Run by nostr:${nip19.npubEncode(OWNER)}`,
   ].join('\n\n'),
+  // assets/avatar.png, uploaded with scripts/blossom-upload.ts
+  picture: 'https://blossom.primal.net/6cfc80f4fe799b0eb6346a3835956c1a938062f454344052f9de67f7ec24be6c.png',
   bot: true,
 }

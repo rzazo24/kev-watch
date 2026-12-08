@@ -35,6 +35,7 @@ file or a changed feed, not a normal day.
 | State: CVEs posted, notes waiting | `~/.local/state/kev-watch/state.json` (`KEV_STATE`) |
 | Relays | `src/profile.ts` (`KEV_RELAYS` to override) |
 | Log | `journalctl --user -u kev-watch` |
+| Avatar | `assets/avatar.svg` → `assets/avatar.png`, on Blossom (`scripts/blossom-upload.ts`) |
 
 ## Commands
 
