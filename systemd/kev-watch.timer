@@ -1,0 +1,10 @@
+[Unit]
+Description=KEV Watch every 30 minutes
+
+[Timer]
+OnCalendar=*:07,37
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target

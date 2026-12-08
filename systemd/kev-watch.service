@@ -1,0 +1,9 @@
+[Unit]
+Description=KEV Watch: post new CISA Known Exploited Vulnerabilities to Nostr
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/proyectos/kev-watch
+ExecStart=/usr/bin/env node src/main.ts
+TimeoutStartSec=5min

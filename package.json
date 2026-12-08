@@ -1,0 +1,23 @@
+{
+  "name": "kev-watch",
+  "private": true,
+  "type": "module",
+  "description": "Nostr bot: posts each vulnerability CISA adds to its Known Exploited Vulnerabilities catalog",
+  "scripts": {
+    "test": "vitest run",
+    "check": "tsc --noEmit",
+    "start": "node src/main.ts",
+    "keygen": "node scripts/keygen.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "nostr-tools": "^2.26.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "~6.0.2",
+    "vitest": "^4.1.12"
+  }
+}
