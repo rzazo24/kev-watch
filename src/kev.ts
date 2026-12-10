@@ -99,10 +99,18 @@ export function scoreFromNvd(json: unknown): number | null {
 export const severity = (score: number) => (score >= 9 ? 'critical' : score >= 7 ? 'high' : score >= 4 ? 'medium' : 'low')
 export const ransomware = (e: Entry) => e.knownRansomwareCampaignUse.toLowerCase() === 'known'
 
+/** Unauthenticated code execution, by CISA's own description. Posted whatever the score: a vendor can rate it low (Cisco gave 6.5 to a root
+ *  command injection in Secure Email Gateway, CVE-2026-131530, by marking its impact "low"), and the score alone would leave it out. */
+export function unauthenticatedExecution(e: Entry): boolean {
+  const d = e.shortDescription
+  return /\b(unauthenticated|without (prior )?authentication|no authentication)\b/i.test(d)
+    && /\b(execut(e|ion of|ing) (arbitrary |remote |malicious )?(code|commands?|scripts?)|((remote|arbitrary|root-level|root) )?(code|command) execution)\b/i.test(d)
+}
+
 /** What to do with an entry: post it, leave it out (below the threshold), or wait for NVD to publish its score.
  *  `score` undefined: NVD has none yet (or did not answer). `waitingSince`: when it was first seen without a score (unix seconds). */
 export function decide(e: Entry, score: number | null | undefined, waitingSince: number, now: number): 'post' | 'skip' | 'wait' {
-  if (ransomware(e)) return 'post'
+  if (ransomware(e) || unauthenticatedExecution(e)) return 'post'
   if (typeof score === 'number') return score >= MIN_SCORE ? 'post' : 'skip'
   return now - waitingSince >= WAIT_HOURS * 3600 ? 'post' : 'wait'
 }

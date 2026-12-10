@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { clip, decide, GROUP_OVER, MIN_SCORE, newEntries, noteFor, notesFor, parseCatalog, ransomwareFlips, ransomwareNote, scoreFromNvd, shortName, vendorLink, WAIT_HOURS, type Entry } from '../src/kev.ts'
+import { clip, decide, GROUP_OVER, MIN_SCORE, newEntries, noteFor, notesFor, parseCatalog, ransomwareFlips, ransomwareNote, scoreFromNvd, shortName, unauthenticatedExecution, vendorLink, WAIT_HOURS, type Entry } from '../src/kev.ts'
 
 const fixture = JSON.parse(readFileSync(new URL('./fixture.json', import.meta.url), 'utf8')) as { vulnerabilities: Entry[] }
 const entries = parseCatalog(fixture)
@@ -121,5 +121,19 @@ describe('ransomware flips', () => {
     expect(n.content).toContain('Used in ransomware campaigns.')
     expect(n.tags.some((t) => t[0] === 'e')).toBe(false)
     expect(n.content.endsWith('#kev #ransomware')).toBe(true)
+  })
+})
+
+describe('unauthenticated code execution is posted whatever the score', () => {
+  const cisco = { ...exchange, cveID: 'CVE-2026-131530', vendorProject: 'Cisco', product: 'Secure Email Gateway', shortDescription: 'Cisco AsyncOS Software for Cisco Secure Email Gateway contains an improper neutralization of directives in dynamically evaluated code vulnerability in the Anti-Spam engine\'s email-header parsing logic. An unauthenticated remote attacker can send a crafted email containing arbitrary code in certain SMTP headers, which may result in root-level command execution on the underlying operating system.' }
+  it('posts the Cisco gateway flaw its vendor rated 6.5', () => {
+    expect(unauthenticatedExecution(cisco)).toBe(true)
+    expect(decide(cisco, 6.5, 0, 0)).toBe('post')
+  })
+  it('needs both: no authentication, and code or command execution', () => {
+    expect(unauthenticatedExecution({ ...exchange, shortDescription: 'An unauthenticated attacker can read files.' })).toBe(false)
+    expect(unauthenticatedExecution({ ...exchange, shortDescription: 'An authenticated user can execute arbitrary code.' })).toBe(false)
+    expect(unauthenticatedExecution({ ...exchange, shortDescription: 'Allows remote code execution without authentication.' })).toBe(true)
+    expect(decide({ ...exchange, shortDescription: 'An authenticated user can execute arbitrary code.' }, 6.5, 0, 0)).toBe('skip')
   })
 })

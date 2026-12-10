@@ -6,7 +6,9 @@ becomes a note, built only from the fields of the official JSON feed (no AI, no 
 vendor's advisory and the NVD entry. When more than three go out at once, they go as one list.
 
 Only entries with a **CVSS base score of 8 or more** are posted, plus every entry CISA marks as used in
-ransomware campaigns, whatever its score (`MIN_SCORE` in `src/kev.ts`). The score comes from the NVD API
+ransomware campaigns, and every entry whose CISA description says it lets an unauthenticated attacker execute
+code or commands, whatever its score (`MIN_SCORE` and `unauthenticatedExecution` in `src/kev.ts`): vendors sometimes
+rate those low (Cisco gave 6.5 to a root command injection, CVE-2026-131530). The score comes from the NVD API
 (NVD's own CVSS 3.1, else the reporter's 3.1, else 4.0, else 3.0). An entry NVD has no score for yet is
 asked again on every run; after 48 hours it is posted anyway, saying the score is not published. In the
 60 days before launch this would have posted 51 of 81 entries, about six a week.

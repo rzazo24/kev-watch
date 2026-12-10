@@ -15,7 +15,7 @@ export const PROFILE = {
   name: 'KEV Watch',
   display_name: 'KEV Watch',
   about: [
-    'Bot. Posts the vulnerabilities that CISA adds to its Known Exploited Vulnerabilities (KEV) catalog, flaws being exploited in real attacks, when their CVSS score is 8 or higher, and any used in ransomware whatever the score.',
+    'Bot. Posts the vulnerabilities that CISA adds to its Known Exploited Vulnerabilities (KEV) catalog, flaws being exploited in real attacks, when their CVSS score is 8 or higher, plus any used in ransomware or allowing unauthenticated code execution, whatever the score.',
     'Every note is built from the official CISA and NVD data only (no AI, no rewording), with the vendor advisory and the NVD entry.',
     'Not affiliated with CISA.',
     `Run by nostr:${nip19.npubEncode(OWNER)}`,
